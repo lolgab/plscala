@@ -47,3 +47,22 @@ enum ScalarKind(val sqlName: String, val formatTypeName: String):
 
   /** `Array[Byte]` */
   case Bytea extends ScalarKind("bytea", "bytea")
+
+object ScalarKind:
+  /** The kind used to read columns of the PostgreSQL type `udtName` (`pg_type.typname`), if supported. */
+  def fromUdtName(udtName: String): Option[ScalarKind] = udtName match
+    case "int2" => Some(ScalarKind.Int2)
+    case "int4" => Some(ScalarKind.Int4)
+    case "int8" => Some(ScalarKind.Int8)
+    case "float4" => Some(ScalarKind.Float4)
+    case "float8" => Some(ScalarKind.Float8)
+    case "numeric" => Some(ScalarKind.Numeric)
+    case "bool" => Some(ScalarKind.Bool)
+    case "text" | "varchar" | "bpchar" | "citext" => Some(ScalarKind.Text)
+    case "uuid" => Some(ScalarKind.Uuid)
+    case "date" => Some(ScalarKind.Date)
+    case "time" => Some(ScalarKind.Time)
+    case "timestamp" => Some(ScalarKind.Timestamp)
+    case "timestamptz" => Some(ScalarKind.Timestamptz)
+    case "bytea" => Some(ScalarKind.Bytea)
+    case _ => None

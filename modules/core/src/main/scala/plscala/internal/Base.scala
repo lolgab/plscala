@@ -225,19 +225,7 @@ private[plscala] trait Base:
   final case class TableMeta(schema: Option[String], name: String, tpe: TypeRepr, columns: List[ColMeta]):
     def qualified: String = SqlIdent.qualified(schema, name)
 
-  def snakeCase(name: String): String =
-    val sb = new StringBuilder
-    val chars = name.toCharArray
-    for i <- chars.indices do
-      val c = chars(i)
-      if c.isUpper then
-        val prevLower = i > 0 && (chars(i - 1).isLower || chars(i - 1).isDigit)
-        val nextLower = i + 1 < chars.length && chars(i + 1).isLower
-        val prevUpper = i > 0 && chars(i - 1).isUpper
-        if i > 0 && (prevLower || (prevUpper && nextLower)) then sb.append('_')
-        sb.append(c.toLower)
-      else sb.append(c)
-    sb.toString
+  def snakeCase(name: String): String = plscala.Naming.snakeCase(name)
 
   private def annotationArgs(annot: Term): List[Option[String]] = annot match
     case Apply(_, args) =>
@@ -253,68 +241,8 @@ private[plscala] trait Base:
   private val tableCache = collection.mutable.Map.empty[String, TableMeta]
 
   def tableMeta(t0: TypeRepr, at: Tree): TableMeta =
-    snapshotTable(t0, at) match
-      case Some(table) => snapshotTableMeta(table, t0.widenTermRefByName)
-      case None =>
-        val t = normalize(t0)
-        tableCache.getOrElseUpdate(t.show, computeTableMeta(t, at))
-
-  // ---------------------------------------------------------------------------------------------
-  // Schema snapshots
-
-  /** For a table type of a generated snapshot (`PlscalaSchema.account`): its description, read from the `inline val`
-    * with the same name next to the type alias.
-    */
-  def snapshotTable(t: TypeRepr, at: Tree | Null): Option[SchemaSnapshot.Table] = t.widenTermRefByName match
-    case ref @ TypeRef(prefix, name)
-        if prefix.typeSymbol.isClassDef && prefix.derivesFrom(TypeRepr.of[SchemaSnapshot].typeSymbol) =>
-      val owner = prefix.typeSymbol
-      val field = owner.declaredField(name)
-      if field.isNoSymbol then fail(s"The schema snapshot has no description for $name: regenerate it", at)
-      prefix.memberType(field).widenTermRefByName match
-        case ConstantType(StringConstant(text)) =>
-          val table = SchemaSnapshot.parseTable(text)
-          val expected = snapshotColumns(table).map(c => (c._1.name, c._3))
-          val actual = rowFields(ref)
-          if expected.map(_._1) != actual.map(_._2) || !expected.map(_._2).zip(actual.map(_._3)).forall(_ =:= _) then
-            fail(s"The schema snapshot type $name does not match its description: regenerate the snapshot", at)
-          Some(table)
-        case _ => fail(s"The schema snapshot description of $name must be an inline val: regenerate the snapshot", at)
-    case _ => None
-
-  private def scalaTypeOf(kind: ScalarKind): TypeRepr = kind match
-    case ScalarKind.Int2 => TypeRepr.of[Short]
-    case ScalarKind.Int4 => TypeRepr.of[Int]
-    case ScalarKind.Int8 => TypeRepr.of[Long]
-    case ScalarKind.Float4 => TypeRepr.of[Float]
-    case ScalarKind.Float8 => TypeRepr.of[Double]
-    case ScalarKind.Numeric => TypeRepr.of[BigDecimal]
-    case ScalarKind.Bool => TypeRepr.of[Boolean]
-    case ScalarKind.Text => TypeRepr.of[String]
-    case ScalarKind.Uuid => TypeRepr.of[java.util.UUID]
-    case ScalarKind.Date => TypeRepr.of[java.time.LocalDate]
-    case ScalarKind.Time => TypeRepr.of[java.time.LocalTime]
-    case ScalarKind.Timestamp => TypeRepr.of[java.time.LocalDateTime]
-    case ScalarKind.Timestamptz => TypeRepr.of[java.time.OffsetDateTime]
-    case ScalarKind.Bytea => TypeRepr.of[Array[Byte]]
-
-  /** The supported columns of a snapshot table, with their Scala types. Columns of other types (json, arrays, enums,
-    * ...) are left out of the row type.
-    */
-  def snapshotColumns(t: SchemaSnapshot.Table): List[(SchemaSnapshot.Column, ScalarKind, TypeRepr)] =
-    t.columns.flatMap { c =>
-      SchemaSnapshot.kindOf(c.udtName).map { k =>
-        val base = scalaTypeOf(k)
-        (c, k, if c.nullable then TypeRepr.of[Option].appliedTo(base) else base)
-      }
-    }
-
-  def snapshotTableMeta(t: SchemaSnapshot.Table, rowType: TypeRepr): TableMeta =
-    val schema = if t.schema == "public" then None else Some(t.schema)
-    val columns = snapshotColumns(t).map { (c, k, tpe) =>
-      ColMeta(c.name, c.name, ScalarInfo(k, c.nullable, scalaTypeOf(k), None), false, false, c.generated)
-    }
-    TableMeta(schema, t.name, rowType, columns)
+    val t = normalize(t0)
+    tableCache.getOrElseUpdate(t.show, computeTableMeta(t, at))
 
   private def computeTableMeta(t: TypeRepr, at: Tree): TableMeta =
     val cls = t.typeSymbol

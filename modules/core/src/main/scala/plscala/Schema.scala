@@ -101,6 +101,9 @@ object Schema:
       generated: Boolean
   )
 
+  /** A primary key column of a table, read with [[catalogQueries.primaryKeys]]. */
+  final case class CatalogPrimaryKey(schema: String, table: String, column: String)
+
   final case class CatalogFunction(schema: String, name: String, identityArgs: String, result: String, source: String)
 
   /** The parts of the database catalog plscala needs. Read it with [[catalogQueries]]. */
@@ -146,6 +149,20 @@ object Schema:
           ScalarKind.Bool,
           ScalarKind.Bool
         ))
+      )
+
+    val primaryKeys: Sql[List[CatalogPrimaryKey]] =
+      Sql.Many(
+        Fragment(
+          """SELECT n.nspname::text, c.relname::text, a.attname::text
+            |FROM pg_catalog.pg_index i
+            |JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+            |JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            |JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+            |WHERE i.indisprimary AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            |ORDER BY 1, 2, a.attnum""".stripMargin
+        ),
+        product[CatalogPrimaryKey](List(ScalarKind.Text, ScalarKind.Text, ScalarKind.Text))
       )
 
     val functions: Sql[List[CatalogFunction]] =

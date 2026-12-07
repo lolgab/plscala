@@ -2,10 +2,8 @@ package plscala
 
 import scala.annotation.compileTimeOnly
 
-/** The rows of a table. `A` is either
-  *   - a case class mapped to the table (see [[tableName]], [[columnName]], [[primaryKey]]): `table[Account]`;
-  *   - a table type of a generated [[SchemaSnapshot]]: `table[PlscalaSchema.account]`, whose rows are named tuples like
-  *     `(id: Long, owner: String, ...)`.
+/** The rows of the table mapped by the case class `A` (see [[tableName]], [[columnName]], [[primaryKey]]). The case
+  * classes can be written by hand or generated from the database with `plscala.jdbc.TableGenerator`.
   */
 @compileTimeOnly("table[A] can only be used inside db { ... } or dbFunction { ... }")
 def table[A]: Table[A] = throw new NotImplementedError

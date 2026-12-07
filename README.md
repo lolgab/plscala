@@ -65,7 +65,7 @@ writing, type-checking and refactoring ordinary Scala. The idea is close to
 
 - [Installation](#installation)
 - [Tables](#tables)
-- [Tables without case classes: schema snapshots](#tables-without-case-classes-schema-snapshots)
+- [Generating the case classes from the database](#generating-the-case-classes-from-the-database)
 - [Queries: `db { ... }`](#queries-db--)
 - [Database functions: `dbFunction { ... }`](#database-functions-dbfunction--)
 - [Schemas and migrations](#schemas-and-migrations)
@@ -95,7 +95,7 @@ libraryDependencies += "com.github.lolgab" %% "plscala-jdbc"   % "<version>"
 | ---------------- | ----------------------------- | ------------------------------------------------- | ---------------------- |
 | `plscala-core`   | nothing                       | `db`, `dbFunction`, `tableDef`, `Schema`, `Sql`   | JVM, Scala.js, Native  |
 | `plscala-skunk`  | core, skunk 1.0               | `sql.run(session)`, `sql.stream(session)`         | JVM, Scala.js, Native  |
-| `plscala-jdbc`   | core (PostgreSQL JDBC driver) | `sql.run(using connection)`, snapshot generator   | JVM                    |
+| `plscala-jdbc`   | core (PostgreSQL JDBC driver) | `sql.run(using connection)`, table generator      | JVM                    |
 | `plscala-doobie` | core, jdbc, doobie 1.0        | `sql.cio`, `sql.stream`, `sql.toFragment`         | JVM                    |
 | `plscala-slick`  | core, jdbc, Slick 3.6         | `sql.dbio`                                        | JVM                    |
 
@@ -121,55 +121,62 @@ tableDef[Transfer].createDdl
 
 `@unique` adds a unique constraint. `@generated` on a `UUID` field uses `DEFAULT gen_random_uuid()`.
 
-## Tables without case classes: schema snapshots
+## Generating the case classes from the database
 
-Instead of writing case classes, generate a **schema snapshot** from the database. Each table
-becomes a named tuple type, and rows are named tuples:
+When the database schema comes first (managed with Flyway, Liquibase, or by another team), generate
+the case classes instead of writing them:
 
 ```bash
-sbt "runMain plscala.jdbc.SchemaSnapshotGenerator --url jdbc:postgresql://localhost/app --user app \
-  --package myapp.db --output src/main/scala/myapp/db/PlscalaSchema.scala"
+sbt "runMain plscala.jdbc.TableGenerator --url jdbc:postgresql://localhost/app --user app \
+  --package myapp.db --output src/main/scala/myapp/db/Tables.scala"
 ```
 
 ```scala
-// src/main/scala/myapp/db/PlscalaSchema.scala (generated, committed)
+// src/main/scala/myapp/db/Tables.scala (generated, committed)
 package myapp.db
 
-object PlscalaSchema extends plscala.SchemaSnapshot:
-  type products = (id: Long, name: String, price: BigDecimal, tags: Option[String], stock: Int, created_at: java.time.OffsetDateTime)
-  inline val products = "public\tproducts\nid\tint8\tnot null\tgenerated\n..."
+import plscala.*
 
-  object billing extends plscala.SchemaSnapshot:
-    type invoices = (id: Long, order_id: java.util.UUID, total: BigDecimal, paid: Boolean)
-    inline val invoices = "..."
+/** Table `public.products`. Not mapped: metadata (jsonb). */
+final case class Products(
+    @primaryKey @generated id: Long,
+    name: String,
+    price: BigDecimal,
+    tags: Option[String],
+    createdAt: java.time.OffsetDateTime
+)
+
+/** Table `public.customers`. */
+final case class Customers(
+    @primaryKey @generated id: Int,
+    email: String,
+    `type`: String,
+    @columnName("Display Name") displayName: Option[String]
+)
+
+object billing:
+
+  /** Table `billing.invoices`. */
+  @tableName("invoices", schema = "billing")
+  final case class Invoices(@primaryKey @generated id: Long, orderId: java.util.UUID, total: BigDecimal, paid: Boolean)
 ```
 
-```scala
-import myapp.db.PlscalaSchema.*
+They are ordinary case classes with the annotations above, so everything in this README applies.
 
-db { table[products].filter(_.price < BigDecimal(2)).map(p => (p.name, p.stock)) }   // Sql[List[(String, Int)]]
-
-// Only some columns: the others get their default (identity, serial, DEFAULT ...)
-db { table[products].insertPartial((name = "pen", price = BigDecimal("1.50"))).returning(_.id) }
-
-// Update some columns, with a named tuple
-db { table[products].filter(_.id == id).set(p => (stock = p.stock + 5, tags = Some("sale"))) }
-
-// Full rows are named tuples too
-db { table[products].filter(_.id == id).head }   // Sql[(id: Long, name: String, ...)]
-```
-
-- The snapshot is a normal Scala file. The compiler reads it, never the database, so builds stay
-  reproducible and need no database. Code using a table recompiles when the snapshot changes.
-- Tables of `public` are at the top level, other schemas in nested objects (`billing.invoices`).
-  Names that are not plain identifiers are backticked (`` c.`Display Name` ``).
-- Identity, `serial` and generated columns are marked: `insert` of a full row skips them.
-- Columns of unsupported types (json, arrays, enums, ...) are left out of the row type; the
-  generator lists them.
-- Keep the snapshot fresh with a test: `SchemaSnapshotGenerator.isUpToDate(connection, path, "myapp.db")`,
-  or run the generator with `--check` in CI. `tableDef[products]` works with `verify` too.
-
-`set` and `insertPartial` work on case class tables as well.
+- Class names are the table names in PascalCase, fields the column names in camelCase
+  (`@columnName` when the default snake_case mapping would not give the column back). Tables of
+  other schemas are in an object named after the schema.
+- Identity, `serial` and generated columns are `@generated`: inserting a full row skips them.
+- `--class products=Product` renames a class. `--type products.id=myapp.ProductId` gives a column
+  a domain type: an opaque type or a type with a `Mapped` instance (`Option` is added for nullable
+  columns). Both options can be repeated.
+- Columns of unsupported types (json, arrays, enums, ...) are left out and listed in the class
+  documentation and by the generator.
+- The compiler reads the committed file, never the database, so builds stay reproducible and need
+  no database. Keep it fresh with a test,
+  `TableGenerator.isUpToDate(connection, path, TableGenerator.Config("myapp.db"))`, or with
+  `--check` in CI. Exclude the file from formatters so that it stays identical to the generator
+  output.
 
 ## Queries: `db { ... }`
 
@@ -211,8 +218,9 @@ db { table[Account].map(a => (a.id, table[Transfer].filter(_.from == a.id).map(_
 db { table[Account].insert(account) }
 db { table[Transfer].insert(transfer).returning(_.id) }
 db { table[Account].insert(account).onConflictIgnore }
+db { table[Transfer].insertPartial((from = 1L, to = 2L, amount = BigDecimal(5))) }   // other columns: defaults
 db { table[Account].filter(_.owner == "bob").update(a => a.copy(balance = a.balance * 2)) }
-db { table[Account].filter(_.owner == "bob").set(a => (balance = a.balance * 2)) }
+db { table[Account].filter(_.owner == "bob").set(a => (balance = a.balance * 2)) }      // only these columns
 db { table[Account].filter(_.balance == BigDecimal(0)).delete }
 ```
 
@@ -349,7 +357,7 @@ the bound values, so they are easy to log and test.
 ## Platforms
 
 `plscala-core` and `plscala-skunk` are published for the JVM, Scala.js and Scala Native. The
-macros run inside the compiler, so `db`, `dbFunction`, schemas and snapshots behave the same on
+macros run inside the compiler, so `db`, `dbFunction` and schemas behave the same on
 every platform; the same test suite runs on all three against a real PostgreSQL.
 
 - **Scala.js**: Node.js only. Browsers can not open TCP connections to PostgreSQL. Link tests and
@@ -359,7 +367,7 @@ every platform; the same test suite runs on all three against a real PostgreSQL.
   TLS connections also need `s2n-tls`.
 - **java.time** comes from [scala-java-time](https://github.com/cquiroz/scala-java-time) on Scala.js
   and Scala Native, as for skunk.
-- The snapshot generator uses JDBC, so it runs on the JVM; the file it generates compiles everywhere.
+- The table generator uses JDBC, so it runs on the JVM; the classes it generates compile everywhere.
 
 ## Types
 

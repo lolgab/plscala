@@ -37,5 +37,5 @@ object dbFunction:
   transparent inline def named[F](inline name: String)(inline f: F): PgFunction[?] =
     ${ internal.Macros.dbFunction('f, 'name) }
 
-/** The table definition (name, columns, keys) of a case class or of a snapshot table type. */
+/** The table definition (name, columns, keys) derived from the case class `A`. */
 inline def tableDef[A]: TableDef[A] = ${ internal.Macros.tableDef[A] }
