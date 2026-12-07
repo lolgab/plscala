@@ -20,7 +20,7 @@ private[plscala] trait Base:
 
   def show(t: Tree): String =
     try t.show(using Printer.TreeShortCode)
-    catch case _: Throwable => t.toString
+    catch case scala.util.control.NonFatal(_) => t.toString
 
   // ---------------------------------------------------------------------------------------------
   // Scalar types
@@ -51,9 +51,62 @@ private[plscala] trait Base:
     TypeRepr.of[Array[Byte]] -> ScalarKind.Bytea
   )
 
-  def normalize(t: TypeRepr): TypeRepr = t.widenTermRefByName.widen.dealias.simplified match
-    case ByNameType(u) => normalize(u)
-    case other => other
+  def normalize(t: TypeRepr): TypeRepr =
+    val w = t.widenTermRefByName.widen
+    namedTupleForm(w).getOrElse(w.dealias.simplified match
+      case ByNameType(u) => normalize(u)
+      case other => other)
+
+  // ---------------------------------------------------------------------------------------------
+  // Named tuples
+
+  private def isNamedTupleCon(tc: TypeRepr): Boolean =
+    val sym = tc.typeSymbol
+    sym.name == "NamedTuple" && sym.maybeOwner.fullName.startsWith("scala.NamedTuple")
+
+  /** `t` as `NamedTuple[N, V]`, looking through type aliases. */
+  private def namedTupleForm(t: TypeRepr): Option[TypeRepr] = t match
+    case AppliedType(tc, List(_, _)) if isNamedTupleCon(tc) => Some(t)
+    case _ =>
+      val d = t.dealias
+      if d == t then None
+      else
+        d match
+          case AppliedType(tc, List(_, _)) if isNamedTupleCon(tc) => Some(d)
+          case _ => None
+
+  /** Element types of a tuple type (`(A, B)` or `A *: B *: EmptyTuple`). */
+  def tupleElems(t0: TypeRepr): List[TypeRepr] =
+    val t = t0.widenTermRefByName.dealias
+    t match
+      case AppliedType(tc, args) if tc.typeSymbol.fullName.matches("scala\\.Tuple[0-9]+") => args
+      case AppliedType(tc, List(h, tl)) if tc.typeSymbol.name == "*:" => h :: tupleElems(tl)
+      case _ if t =:= TypeRepr.of[EmptyTuple] => Nil
+      case other => failNoPos(s"Expected a tuple type, found ${other.show}")
+
+  /** Field names and types of a named tuple type. */
+  def namedTupleParts(t: TypeRepr): Option[(List[String], List[TypeRepr])] =
+    namedTupleForm(t.widenTermRefByName.widen).map {
+      case AppliedType(_, List(names, values)) =>
+        val ns = tupleElems(names).map {
+          case ConstantType(StringConstant(n)) => n
+          case other => failNoPos(s"Unexpected named tuple name ${other.show}")
+        }
+        (ns, tupleElems(values))
+      case other => failNoPos(s"Unexpected named tuple ${other.show}")
+    }
+
+  def isNamedTupleType(t: TypeRepr): Boolean = namedTupleParts(t).isDefined
+
+  def tupleType(types: List[TypeRepr]): TypeRepr =
+    if types.isEmpty then TypeRepr.of[EmptyTuple]
+    else if types.size <= 22 then defn.TupleClass(types.size).typeRef.appliedTo(types)
+    else types.foldRight(TypeRepr.of[EmptyTuple])((h, tl) => TypeRepr.of[*:].appliedTo(List(h, tl)))
+
+  def namedTupleType(names: List[String], types: List[TypeRepr]): TypeRepr =
+    TypeRepr.of[NamedTuple.NamedTuple].appliedTo(
+      List(tupleType(names.map(n => ConstantType(StringConstant(n)))), tupleType(types))
+    )
 
   def builtinKind(t0: TypeRepr): Option[ScalarKind] =
     val t = normalize(t0)
@@ -137,12 +190,18 @@ private[plscala] trait Base:
   def isRowType(t0: TypeRepr): Boolean =
     val t = normalize(t0)
     val sym = t.typeSymbol
+    isNamedTupleType(t) ||
     sym.isClassDef &&
     (isTupleType(t) || (sym.flags.is(Flags.Case) && !sym.flags.is(Flags.Abstract) && !sym.flags.is(Flags.Module)))
 
   /** Fields of a case class or tuple: (accessor, name, type). */
   def rowFields(t0: TypeRepr): List[(Symbol, String, TypeRepr)] =
     val t = normalize(t0)
+    namedTupleParts(t) match
+      case Some((names, types)) => names.zip(types).map((n, tp) => (Symbol.noSymbol, n, normalize(tp)))
+      case None => plainRowFields(t)
+
+  private def plainRowFields(t: TypeRepr): List[(Symbol, String, TypeRepr)] =
     if isTupleType(t) then
       // Tuples come from the Scala 2 library: build their fields from the type arguments.
       t.typeArgs.zipWithIndex.map { (arg, i) =>
@@ -194,8 +253,68 @@ private[plscala] trait Base:
   private val tableCache = collection.mutable.Map.empty[String, TableMeta]
 
   def tableMeta(t0: TypeRepr, at: Tree): TableMeta =
-    val t = normalize(t0)
-    tableCache.getOrElseUpdate(t.show, computeTableMeta(t, at))
+    snapshotTable(t0, at) match
+      case Some(table) => snapshotTableMeta(table, t0.widenTermRefByName)
+      case None =>
+        val t = normalize(t0)
+        tableCache.getOrElseUpdate(t.show, computeTableMeta(t, at))
+
+  // ---------------------------------------------------------------------------------------------
+  // Schema snapshots
+
+  /** For a table type of a generated snapshot (`PlscalaSchema.account`): its description, read from the `inline val`
+    * with the same name next to the type alias.
+    */
+  def snapshotTable(t: TypeRepr, at: Tree | Null): Option[SchemaSnapshot.Table] = t.widenTermRefByName match
+    case ref @ TypeRef(prefix, name)
+        if prefix.typeSymbol.isClassDef && prefix.derivesFrom(TypeRepr.of[SchemaSnapshot].typeSymbol) =>
+      val owner = prefix.typeSymbol
+      val field = owner.declaredField(name)
+      if field.isNoSymbol then fail(s"The schema snapshot has no description for $name: regenerate it", at)
+      prefix.memberType(field).widenTermRefByName match
+        case ConstantType(StringConstant(text)) =>
+          val table = SchemaSnapshot.parseTable(text)
+          val expected = snapshotColumns(table).map(c => (c._1.name, c._3))
+          val actual = rowFields(ref)
+          if expected.map(_._1) != actual.map(_._2) || !expected.map(_._2).zip(actual.map(_._3)).forall(_ =:= _) then
+            fail(s"The schema snapshot type $name does not match its description: regenerate the snapshot", at)
+          Some(table)
+        case _ => fail(s"The schema snapshot description of $name must be an inline val: regenerate the snapshot", at)
+    case _ => None
+
+  private def scalaTypeOf(kind: ScalarKind): TypeRepr = kind match
+    case ScalarKind.Int2 => TypeRepr.of[Short]
+    case ScalarKind.Int4 => TypeRepr.of[Int]
+    case ScalarKind.Int8 => TypeRepr.of[Long]
+    case ScalarKind.Float4 => TypeRepr.of[Float]
+    case ScalarKind.Float8 => TypeRepr.of[Double]
+    case ScalarKind.Numeric => TypeRepr.of[BigDecimal]
+    case ScalarKind.Bool => TypeRepr.of[Boolean]
+    case ScalarKind.Text => TypeRepr.of[String]
+    case ScalarKind.Uuid => TypeRepr.of[java.util.UUID]
+    case ScalarKind.Date => TypeRepr.of[java.time.LocalDate]
+    case ScalarKind.Time => TypeRepr.of[java.time.LocalTime]
+    case ScalarKind.Timestamp => TypeRepr.of[java.time.LocalDateTime]
+    case ScalarKind.Timestamptz => TypeRepr.of[java.time.OffsetDateTime]
+    case ScalarKind.Bytea => TypeRepr.of[Array[Byte]]
+
+  /** The supported columns of a snapshot table, with their Scala types. Columns of other types (json, arrays, enums,
+    * ...) are left out of the row type.
+    */
+  def snapshotColumns(t: SchemaSnapshot.Table): List[(SchemaSnapshot.Column, ScalarKind, TypeRepr)] =
+    t.columns.flatMap { c =>
+      SchemaSnapshot.kindOf(c.udtName).map { k =>
+        val base = scalaTypeOf(k)
+        (c, k, if c.nullable then TypeRepr.of[Option].appliedTo(base) else base)
+      }
+    }
+
+  def snapshotTableMeta(t: SchemaSnapshot.Table, rowType: TypeRepr): TableMeta =
+    val schema = if t.schema == "public" then None else Some(t.schema)
+    val columns = snapshotColumns(t).map { (c, k, tpe) =>
+      ColMeta(c.name, c.name, ScalarInfo(k, c.nullable, scalaTypeOf(k), None), false, false, c.generated)
+    }
+    TableMeta(schema, t.name, rowType, columns)
 
   private def computeTableMeta(t: TypeRepr, at: Tree): TableMeta =
     val cls = t.typeSymbol
@@ -282,5 +401,6 @@ private[plscala] trait Base:
     !sym.isNoSymbol && (
       dslOwners.contains(sym.maybeOwner) ||
         sym.maybeOwner.fullName.startsWith("plscala.PgFunction") ||
-        (sym.maybeOwner.fullName == "plscala.dsl$package" || sym.maybeOwner.fullName == "plscala.dsl$package$")
+        (sym.maybeOwner.fullName == "plscala.dsl$package" || sym.maybeOwner.fullName == "plscala.dsl$package$") ||
+        false
     )

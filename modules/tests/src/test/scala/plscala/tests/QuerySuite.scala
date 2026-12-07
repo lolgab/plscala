@@ -41,11 +41,11 @@ class QuerySuite extends PgSuite:
   test("sortBy with per-key directions and Option keys (None first)") {
     val r = run(db {
       table[Account].sortBy(a => (a.email, a.id))(using
-        Ordering.Tuple2(Ordering[Option[String]], Ordering[Long].reverse)
+        Ordering.Tuple2(using Ordering[Option[String]], Ordering[Long].reverse)
       ).map(_.id)
     })
     val expected = accounts.sortBy(a => (a.email, a.id))(using
-      Ordering.Tuple2(Ordering[Option[String]], Ordering[Long].reverse)
+      Ordering.Tuple2(using Ordering[Option[String]], Ordering[Long].reverse)
     ).map(_.id)
     assertEquals(r, expected)
   }

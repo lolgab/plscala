@@ -72,15 +72,20 @@ private[plscala] final class Translator(val q: Quotes, client: Boolean) extends 
     info.mapped match
       case None => '{ null }
       case Some(m) =>
-        (info.valueType.asType, baseTypeOf(m).asType) match
-          case ('[t], '[b]) =>
-            val mapped = m.asExprOf[Mapped[t, b]]
-            '{ ((x: Any) => $mapped.from(x.asInstanceOf[b])): (Any => Any) }
+        info.valueType.asType match
+          case '[t] =>
+            baseTypeOf(m).asType match
+              case '[b] =>
+                val mapped = m.asExprOf[Mapped[t, b]]
+                '{ ((x: Any) => $mapped.from(x.asInstanceOf[b])): (Any => Any) }
 
   def planExpr(s: Shape, next: () => Int, at: Tree): Expr[RowPlan] = s match
     case Scalar(_, info) =>
       val i = next()
       '{ RowPlan.Value(${ Expr(i) }, ${ Expr(info.nullable) }, ${ fromDbExpr(info) }) }
+    case Row(t, fields) if isTupleType(t) || isNamedTupleType(t) =>
+      val fs = fields.map(f => planExpr(f._2, next, at))
+      '{ RowPlan.Tuple(IArray(${ Varargs(fs) }*)) }
     case Row(t, fields) =>
       val mirror = t.asType match
         case '[tt] =>
@@ -109,7 +114,23 @@ private[plscala] final class Translator(val q: Quotes, client: Boolean) extends 
   def fragmentExpr(r: Rendered, roots: Int => Term): Expr[Fragment] =
     val paramExprs = r.params.map { i =>
       val (root, path, info) = params(i)
-      val value = path.foldLeft(roots(root))((acc, field) => Select.unique(acc, field))
+      val (value, _) = path.foldLeft((roots(root), liftedRoots(root).tpe.widen)) { case ((acc, tpe), field) =>
+        if field.startsWith("#") then
+          // Named tuples have no field members: read the element of the underlying tuple.
+          val index = field.drop(1).toInt
+          val elemType = rowFields(tpe)(index)._3
+          elemType.asType match
+            case '[e] =>
+              (
+                '{
+                  ${ acc.asExprOf[Any] }.asInstanceOf[Product].productElement(${ Expr(index) }).asInstanceOf[e]
+                }.asTerm,
+                elemType
+              )
+        else
+          val selected = Select.unique(acc, field)
+          (selected, selected.tpe.widen)
+      }
       paramExpr(value, info)
     }
     '{ Fragment(IArray(${ Varargs(r.parts.map(Expr(_))) }*), IArray(${ Varargs(paramExprs) }*)) }
@@ -175,9 +196,9 @@ private[plscala] final class Translator(val q: Quotes, client: Boolean) extends 
   // ---------------------------------------------------------------------------------------------
   // tableDef[A]
 
-  def tableDefExpr[A: Type]: Expr[TableDef[A]] =
-    val t = TypeRepr.of[A]
-    val meta = tableMeta(t, TypeTree.of[Any])
+  def tableDefExpr[A: Type]: Expr[TableDef[A]] = tableDefOf[A](tableMeta(TypeRepr.of[A], TypeTree.of[Any]))
+
+  private def tableDefOf[A: Type](meta: TableMeta): Expr[TableDef[A]] =
     val cols = meta.columns.map { c =>
       '{
         ColumnDef(

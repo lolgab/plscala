@@ -131,7 +131,7 @@ private[plscala] trait Translate extends Ir:
     // Owners may still be completing (for example a def without result type that encloses the
     // macro call); reading their flags then raises a cyclic reference: such paths are not stable.
     try stablePath(t)
-    catch case _: Throwable => false
+    catch case scala.util.control.NonFatal(_) => false
 
   private def stablePath(t: Term): Boolean = t match
     case i: Ident if i.symbol.flags.is(Flags.Param) => false
@@ -159,7 +159,12 @@ private[plscala] trait Translate extends Ir:
         val i = params.size
         params += ((root, path, info))
         Scalar(sx("(", P(i), "::", info.sqlType, ")"), info)
-      case None => Row(normalize(tpe), rowFields(tpe).map((_, n, ft) => n -> go(ft, path :+ n)))
+      case None =>
+        val named = isNamedTupleType(tpe)
+        Row(
+          normalize(tpe),
+          rowFields(tpe).zipWithIndex.map { case ((_, n, ft), i) => n -> go(ft, path :+ (if named then s"#$i" else n)) }
+        )
     go(t.tpe, Nil)
 
   // ---------------------------------------------------------------------------------------------
@@ -277,6 +282,7 @@ private[plscala] trait Translate extends Ir:
     else coerce(teRaw(t, env), t.tpe, t)
 
   private def teRaw(t: Term, env: Env): Shape = t match
+    case Inlined(Some(call: Term), _, _) if namedTupleOp(call, env).isDefined => namedTupleOp(call, env).get
     case Inlined(_, bindings, expansion) =>
       inlineDepth += 1
       if inlineDepth > 64 then fail("Inlining too deep (recursive inline def?)", t)
@@ -298,6 +304,29 @@ private[plscala] trait Translate extends Ir:
     case CallOf(call) => translateCall(call, t, env)
     case i: Ident => unsupported(Call(None, i.symbol, i.name, Nil, Nil), i)
     case other => fail(s"Can not translate to SQL: ${show(other)}", other)
+
+  private def isNamedTupleModule(q: Term): Boolean = q.symbol.fullName == "scala.NamedTuple"
+
+  /** Field access (`row.name` is `NamedTuple.apply(row)(i)`) and construction (`(a = x, b = y)` is
+    * `NamedTuple.build[("a", "b")]()((x, y))`) of named tuples.
+    */
+  def namedTupleOp(call: Term, env: Env): Option[Shape] = call match
+    case Apply(Apply(TypeApply(Select(q, "apply"), _), List(x)), List(idx)) if isNamedTupleModule(q) =>
+      (te(x, env), stripTyped(idx)) match
+        case (Row(_, fields), Literal(IntConstant(i))) => Some(fields(i)._2)
+        case (other, _) => fail(s"Unsupported named tuple access on ${shapeDesc(other)}", call)
+    case Apply(TypeApply(Apply(TypeApply(Select(q, "build"), List(namesTpt)), Nil), _), List(tuple))
+        if isNamedTupleModule(q) =>
+      val names = tupleElems(namesTpt.tpe).map {
+        case ConstantType(StringConstant(n)) => n
+        case other => fail(s"Unexpected named tuple name ${other.show}", call)
+      }
+      te(tuple, env) match
+        case Row(_, fields) if fields.size == names.size =>
+          val types = tupleElems(tuple.tpe).map(normalize)
+          Some(Row(namedTupleType(names, types), names.zip(fields.map(_._2))))
+        case other => fail(s"Unsupported named tuple value ${shapeDesc(other)}", call)
+    case _ => None
 
   private def isNoneRef(t: Term): Boolean = t match
     case _: Ident | _: SelectQ => t.symbol.fullName == "scala.None" || t.symbol.fullName == "scala.None$"
@@ -472,6 +501,11 @@ private[plscala] trait Translate extends Ir:
     else call
 
   def translateCall(call0: Call, t: Term, env: Env): Shape =
+    namedTupleOp(t, env) match
+      case Some(shape) => shape
+      case None => translateCall1(call0, t, env)
+
+  private def translateCall1(call0: Call, t: Term, env: Env): Shape =
     val call = normalizeExtension(call0)
     val name = call.name
     val args = call.argss.flatten
@@ -1110,8 +1144,9 @@ private[plscala] trait Translate extends Ir:
   // ---------------------------------------------------------------------------------------------
   // Queries
 
-  def tableSelect(tpe: TypeRepr, at: Tree): SelectQ =
-    val meta = tableMeta(tpe, at)
+  def tableSelect(tpe: TypeRepr, at: Tree): SelectQ = tableSelectOf(tableMeta(tpe, at))
+
+  def tableSelectOf(meta: TableMeta): SelectQ =
     readsTables = true
     val alias = fresh("t")
     SelectQ(from = List(From.Tbl(meta, alias)), shape = tableShape(meta, alias))
@@ -1145,8 +1180,7 @@ private[plscala] trait Translate extends Ir:
       wrap(Compound("UNION ALL", l.copy(where = l.where :+ cond), r.copy(where = r.where :+ sx("(NOT ", cond, ")"))), t)
     case _ if expandInline(t, env).isDefined =>
       withInline(t, env)(tq).get
-    case CallOf(call)
-        if call.name == "table" && call.recv.forall(_.symbol.flags.is(Flags.Module)) && isDslSymbol(call.sym) =>
+    case CallOf(call) if call.name == "table" && isDslSymbol(call.sym) && call.targs.size == 1 =>
       tableSelect(call.targs.head, t)
     case CallOf(call)
         if call.name == "call" && call.recv.exists(r => normalize(r.tpe) <:< TypeRepr.of[PgFunction[?]]) =>
@@ -1179,6 +1213,12 @@ private[plscala] trait Translate extends Ir:
         case Row(_, fields) => fields.find(_._1 == name).map(_._2)
         case _ => None
     case _ => None
+
+  /** The table of a query that must be a plain `table[...]` (for inserts). */
+  def plainTable(t: Term, env: Env): TableMeta =
+    tq(t, env) match
+      case SelectQ(List(From.Tbl(meta, _)), Nil, None, Nil, _, Nil, None, None, false, false) => meta
+      case _ => fail("insert works on table[...] directly", t)
 
   /** A shape of type `t` with placeholder expressions, to be remapped. */
   def protoShape(t: TypeRepr, at: Tree): Shape =

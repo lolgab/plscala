@@ -146,7 +146,7 @@ private[plscala] trait Ir extends Base:
   /** Turns `src` into a FROM item. Ordering is kept by projecting the ORDER BY keys as hidden columns and returning
     * them as the outer ORDER BY.
     */
-  def asFromItem(src: Source, lateral: Boolean, at: Tree): (From, Shape, List[OrderKey]) =
+  def asFromItem(src: Source, lateral: Boolean, at: Tree | Null): (From, Shape, List[OrderKey]) =
     val alias = fresh("s")
     val shape = sourceShape(src)
     var i = 0
@@ -181,7 +181,7 @@ private[plscala] trait Ir extends Base:
   final case class HiddenSelect(sel: SelectQ, hidden: List[SExpr]) extends Source
 
   /** Wraps `sel` as a subquery and returns a fresh select over it. */
-  def wrap(src: Source, at: Tree): SelectQ =
+  def wrap(src: Source, at: Tree | Null): SelectQ =
     val (item, shape, order) = asFromItem(src, lateral = false, at)
     SelectQ(from = List(item), shape = shape, orderBy = order)
 
@@ -226,13 +226,15 @@ private[plscala] trait Ir extends Base:
     renderSource(src, out, at)
     out.result
 
-  /** Renders the outermost select of a statement. Text columns are cast to `text`, so that `varchar` columns decode as
-    * text in every library and match `RETURNS TABLE` types.
+  /** Renders the outermost select of a statement. Every column is cast to its base type (`varchar(20)` to `text`,
+    * `numeric(10, 2)` to `numeric`, ...), so that libraries checking result types strictly (skunk) and `RETURNS TABLE`
+    * functions accept any column definition.
     */
   def renderTopSql(src: Source, at: Tree | Null): Rendered =
     val out = Out()
     src match
-      case sel: SelectQ if !sel.distinct => renderSelect(sel, Nil, out, at, castText = true)
+      case sel: SelectQ if !sel.distinct => renderSelect(sel, Nil, out, at, castColumns = true)
+      case sel: SelectQ => renderSelect(wrap(sel, at), Nil, out, at, castColumns = true)
       case other => renderSource(other, out, at)
     out.result
 
@@ -260,16 +262,18 @@ private[plscala] trait Ir extends Base:
       hidden: List[SExpr],
       out: Out,
       at: Tree | Null,
-      castText: Boolean = false
+      castColumns: Boolean = false
   ): Unit =
     if sel.pendingGroup then
       fail("groupBy must be followed by map, for example .groupBy(_.k).map((k, rows) => (k, rows.size))", at)
     out.text(if sel.distinct then "SELECT DISTINCT " else "SELECT ")
     val cols = flatten(sel.shape, at).map { (e, info) =>
-      if castText && info.kind == ScalarKind.Text then
+      if !castColumns then e
+      else
+        val tpe = info.sqlType
         val text = render(e).text
-        if text.endsWith("::text") || text.endsWith("::text)") then e else sx(e, "::text")
-      else e
+        if text.endsWith(s"::$tpe") || text.endsWith(s"::$tpe)") || text == "TRUE" || text == "FALSE" then e
+        else sx("(", e, ")::", tpe)
     }
     val all = cols.zipWithIndex.map((c, i) => sx(c, s" AS c${i + 1}")) ++
       hidden.zipWithIndex.map((h, i) => sx(h, s" AS o${i + 1}"))

@@ -1,5 +1,5 @@
-// Library is compiled with the Scala 3 LTS so that every Scala 3 user (3.3.x and newer) can consume it.
-val scala3Lts = "3.3.7"
+// Library is compiled with the Scala 3.9 LTS: every user on 3.9 or newer can consume it.
+val scala3Lts = "3.9.0"
 // Newest Scala 3, used in CI to check that the macros still expand correctly on current compilers.
 val scala3Next = "3.10.1"
 
@@ -29,8 +29,7 @@ val commonSettings = Seq(
     "-deprecation",
     "-feature",
     "-unchecked",
-    "-Wunused:imports",
-    "-source:3.3"
+    "-Wunused:imports"
   ),
   Test / scalacOptions += "-Xcheck-macros",
   // Binary compatibility checks start automatically after the first stable release tag.
@@ -111,6 +110,7 @@ lazy val tests = project
     Test / fork := true,
     Test / parallelExecution := false,
     Test / envVars ++= sys.env.filter { case (k, _) => k.startsWith("PLSCALA_") },
+    Test / javaOptions += s"-Dplscala.tests.base=${baseDirectory.value.getAbsolutePath}",
     libraryDependencies ++= Seq(
       "org.postgresql" % "postgresql" % postgresJdbcVersion % Test,
       "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test,

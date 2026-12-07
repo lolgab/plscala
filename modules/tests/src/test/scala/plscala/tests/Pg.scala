@@ -41,6 +41,7 @@ object Pg:
   /** Drops everything created by previous suites. */
   def resetSchema(): Unit = withConnection { c =>
     Jdbc.run(Sql.execute("DROP SCHEMA IF EXISTS public CASCADE"), c)
+    Jdbc.run(Sql.execute("DROP SCHEMA IF EXISTS billing CASCADE"), c)
     Jdbc.run(Sql.execute("CREATE SCHEMA public"), c)
   }
 

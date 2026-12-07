@@ -65,6 +65,7 @@ writing, type-checking and refactoring ordinary Scala. The idea is close to
 
 - [Installation](#installation)
 - [Tables](#tables)
+- [Tables without case classes: schema snapshots](#tables-without-case-classes-schema-snapshots)
 - [Queries: `db { ... }`](#queries-db--)
 - [Database functions: `dbFunction { ... }`](#database-functions-dbfunction--)
 - [Schemas and migrations](#schemas-and-migrations)
@@ -78,7 +79,7 @@ writing, type-checking and refactoring ordinary Scala. The idea is close to
 
 ## Installation
 
-Requirements: Scala 3.3 or newer (the library is built with the 3.3 LTS), Java 17+, PostgreSQL 13+.
+Requirements: Scala 3.9 or newer (the library is built with the 3.9 LTS), Java 17+, PostgreSQL 13+.
 
 ```scala
 // sbt
@@ -114,6 +115,56 @@ tableDef[Transfer].createDdl
 ```
 
 `@unique` adds a unique constraint. `@generated` on a `UUID` field uses `DEFAULT gen_random_uuid()`.
+
+## Tables without case classes: schema snapshots
+
+Instead of writing case classes, generate a **schema snapshot** from the database. Each table
+becomes a named tuple type, and rows are named tuples:
+
+```bash
+sbt "runMain plscala.jdbc.SchemaSnapshotGenerator --url jdbc:postgresql://localhost/app --user app \
+  --package myapp.db --output src/main/scala/myapp/db/PlscalaSchema.scala"
+```
+
+```scala
+// src/main/scala/myapp/db/PlscalaSchema.scala (generated, committed)
+package myapp.db
+
+object PlscalaSchema extends plscala.SchemaSnapshot:
+  type products = (id: Long, name: String, price: BigDecimal, tags: Option[String], stock: Int, created_at: java.time.OffsetDateTime)
+  inline val products = "public\tproducts\nid\tint8\tnot null\tgenerated\n..."
+
+  object billing extends plscala.SchemaSnapshot:
+    type invoices = (id: Long, order_id: java.util.UUID, total: BigDecimal, paid: Boolean)
+    inline val invoices = "..."
+```
+
+```scala
+import myapp.db.PlscalaSchema.*
+
+db { table[products].filter(_.price < BigDecimal(2)).map(p => (p.name, p.stock)) }   // Sql[List[(String, Int)]]
+
+// Only some columns: the others get their default (identity, serial, DEFAULT ...)
+db { table[products].insertPartial((name = "pen", price = BigDecimal("1.50"))).returning(_.id) }
+
+// Update some columns, with a named tuple
+db { table[products].filter(_.id == id).set(p => (stock = p.stock + 5, tags = Some("sale"))) }
+
+// Full rows are named tuples too
+db { table[products].filter(_.id == id).head }   // Sql[(id: Long, name: String, ...)]
+```
+
+- The snapshot is a normal Scala file. The compiler reads it, never the database, so builds stay
+  reproducible and need no database. Code using a table recompiles when the snapshot changes.
+- Tables of `public` are at the top level, other schemas in nested objects (`billing.invoices`).
+  Names that are not plain identifiers are backticked (`` c.`Display Name` ``).
+- Identity, `serial` and generated columns are marked: `insert` of a full row skips them.
+- Columns of unsupported types (json, arrays, enums, ...) are left out of the row type; the
+  generator lists them.
+- Keep the snapshot fresh with a test: `SchemaSnapshotGenerator.isUpToDate(connection, path, "myapp.db")`,
+  or run the generator with `--check` in CI. `tableDef[products]` works with `verify` too.
+
+`set` and `insertPartial` work on case class tables as well.
 
 ## Queries: `db { ... }`
 
@@ -156,6 +207,7 @@ db { table[Account].insert(account) }
 db { table[Transfer].insert(transfer).returning(_.id) }
 db { table[Account].insert(account).onConflictIgnore }
 db { table[Account].filter(_.owner == "bob").update(a => a.copy(balance = a.balance * 2)) }
+db { table[Account].filter(_.owner == "bob").set(a => (balance = a.balance * 2)) }
 db { table[Account].filter(_.balance == BigDecimal(0)).delete }
 ```
 
@@ -321,8 +373,8 @@ Declare `Mapped` instances with both type arguments: the macros read `Base` at c
 Everything below is translated; anything else is a **compile error** that points at the
 unsupported expression and suggests an alternative.
 
-- **Values**: literals, `val`/`def` in blocks, `inline def` helpers, tuples, case class
-  construction, `copy`, field access, pattern matching (literals, alternatives, guards, binders,
+- **Values**: literals, `val`/`def` in blocks, `inline def` helpers, tuples, named tuples, case
+  class construction, `copy`, field access, pattern matching (literals, alternatives, guards, binders,
   `Some`/`None`, tuples and case classes), `if`/`else`, string interpolation (`s`, `raw`).
 - **Numbers**: `+ - * / %`, unary `-`, comparisons, `abs`, `max`, `min`, `sign`, conversions
   (`toInt`, `toLong`, `toDouble`, ...), bitwise operators, `setScale`, `math.{abs, max, min, pow,
@@ -367,7 +419,7 @@ are the known, deliberate differences:
 
 ## Limitations
 
-- Scala 3 on the JVM only.
+- Scala 3.9+ on the JVM only.
 - No compile-time check against a live database: use `verify` at startup or in tests.
 - Migrations create tables and replace functions; they never alter columns. Use a migration tool
   for column changes (`migrationScript` helps).
@@ -397,7 +449,7 @@ argument and translate it with the Quotes reflection API:
 sbt test                                     # uses Testcontainers: needs Docker
 PLSCALA_PG_IMAGE=postgres:13-alpine sbt test # another PostgreSQL version
 PLSCALA_PG_URL=jdbc:postgresql://localhost/db PLSCALA_PG_USER=u PLSCALA_PG_PASSWORD=p sbt test
-sbt "++3.10.1" test                          # newest Scala 3
+sbt "++3.10.1; test"                         # newest Scala 3
 sbt scalafmtAll
 ```
 

@@ -19,12 +19,14 @@ object PlscalaSlick:
       }
 
   def getResult[A](codec: RowCodec[A]): GetResult[A] =
-    GetResult { (r: PositionedResult) =>
-      val first = r.currentPos + 1
-      val a = Jdbc.decode(r.rs, codec, first)
-      codec.columns.foreach(_ => r.skip)
-      a
-    }
+    GetResult.apply(using
+      { (r: PositionedResult) =>
+        val first = r.currentPos + 1
+        val a = Jdbc.decode(r.rs, codec, first)
+        codec.columns.foreach(_ => r.skip)
+        a
+      }
+    )
 
   def builder(f: plscala.Fragment): SQLActionBuilder = SQLActionBuilder(f.sqlJdbc, setParameter(f.params))
 

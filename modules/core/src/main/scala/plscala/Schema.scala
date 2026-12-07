@@ -96,7 +96,9 @@ object Schema:
       column: String,
       udtName: String,
       nullable: Boolean,
-      hasDefault: Boolean
+      hasDefault: Boolean,
+      /** Identity, serial (`nextval` default) or computed column: inserts leave it to the database. */
+      generated: Boolean
   )
 
   final case class CatalogFunction(schema: String, name: String, identityArgs: String, result: String, source: String)
@@ -128,15 +130,19 @@ object Schema:
         Fragment(
           """SELECT c.table_schema::text, c.table_name::text, c.column_name::text, c.udt_name::text,
             |       c.is_nullable = 'YES',
-            |       (c.column_default IS NOT NULL OR c.is_identity = 'YES' OR c.is_generated = 'ALWAYS')
+            |       (c.column_default IS NOT NULL OR c.is_identity = 'YES' OR c.is_generated = 'ALWAYS'),
+            |       (c.is_identity = 'YES' OR c.is_generated = 'ALWAYS' OR COALESCE(c.column_default LIKE 'nextval(%', FALSE))
             |FROM information_schema.columns c
-            |WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')""".stripMargin
+            |WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
+            |  AND c.table_schema NOT LIKE 'pg\_%'
+            |ORDER BY c.table_schema, c.table_name, c.ordinal_position""".stripMargin
         ),
         product[CatalogColumn](List(
           ScalarKind.Text,
           ScalarKind.Text,
           ScalarKind.Text,
           ScalarKind.Text,
+          ScalarKind.Bool,
           ScalarKind.Bool,
           ScalarKind.Bool
         ))

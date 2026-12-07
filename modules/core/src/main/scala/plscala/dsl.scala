@@ -2,7 +2,11 @@ package plscala
 
 import scala.annotation.compileTimeOnly
 
-/** The rows of the table mapped by the case class `A`. See [[tableName]], [[columnName]], [[primaryKey]]. */
+/** The rows of a table. `A` is either
+  *   - a case class mapped to the table (see [[tableName]], [[columnName]], [[primaryKey]]): `table[Account]`;
+  *   - a table type of a generated [[SchemaSnapshot]]: `table[PlscalaSchema.account]`, whose rows are named tuples like
+  *     `(id: Long, owner: String, ...)`.
+  */
 @compileTimeOnly("table[A] can only be used inside db { ... } or dbFunction { ... }")
 def table[A]: Table[A] = throw new NotImplementedError
 
@@ -99,6 +103,11 @@ sealed trait Query[A]:
     */
   @compileTimeOnly(Msg) def update(f: A => A): Int
 
+  /** Updates some columns of the rows of a filtered table. `f` returns a named tuple of the new values:
+    * `table[Account].filter(_.id == 1L).set(a => (balance = a.balance + 1))`. Returns the number of updated rows.
+    */
+  @compileTimeOnly(Msg) def set[F](f: A => F): Int
+
   /** Deletes the rows of a filtered table. Returns the number of deleted rows. */
   @compileTimeOnly(Msg) def delete: Int
 
@@ -107,6 +116,11 @@ sealed trait Table[A] extends Query[A]:
   private inline val Msg = "Table operations can only be used inside db { ... } or dbFunction { ... }"
 
   @compileTimeOnly(Msg) def insert(row: A): Insert[A]
+
+  /** Inserts a row giving only some columns, as a named tuple; the others get their database default:
+    * `table["account"].insertPartial((owner = "bob", balance = BigDecimal(0)))`.
+    */
+  @compileTimeOnly(Msg) def insertPartial[F](fields: F): Insert[A]
 
 /** An `INSERT` statement. Used as a statement it returns the number of inserted rows. */
 sealed trait Insert[A]:

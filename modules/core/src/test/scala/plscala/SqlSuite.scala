@@ -18,7 +18,7 @@ class SqlSuite extends munit.FunSuite:
     val q = db { table[Item].filter(i => i.price > min && i.tag.isDefined).sortBy(_.name).map(i => (i.id, i.name)) }
     assertEquals(
       q.sql,
-      """SELECT t1."id" AS c1, t1."name"::text AS c2 FROM "item" AS t1 WHERE ((t1."price" > ($1::numeric)) AND (t1."tag" IS NOT NULL)) ORDER BY t1."name" ASC"""
+      """SELECT (t1."id")::int8 AS c1, (t1."name")::text AS c2 FROM "item" AS t1 WHERE ((t1."price" > ($1::numeric)) AND (t1."tag" IS NOT NULL)) ORDER BY t1."name" ASC"""
     )
     assertEquals(q.fragment.params.toList, List(Param(min, ScalarKind.Numeric)))
   }

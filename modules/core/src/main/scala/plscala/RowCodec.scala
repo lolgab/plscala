@@ -15,6 +15,9 @@ enum RowPlan:
   /** A case class or tuple. */
   case Product(mirror: Mirror.Product, fields: IArray[RowPlan])
 
+  /** A tuple or named tuple (any arity). */
+  case Tuple(fields: IArray[RowPlan])
+
   /** Applies `f` to the value decoded by `inner`. */
   case Transform(inner: RowPlan, f: Any => Any)
 
@@ -59,6 +62,13 @@ object RowCodec:
         i += 1
       mirror.fromProduct(Tuple.fromArray(arr))
     case RowPlan.Transform(inner, f) => f(run(inner, values))
+    case RowPlan.Tuple(fields) =>
+      val arr = new Array[Object](fields.length)
+      var i = 0
+      while i < fields.length do
+        arr(i) = run(fields(i), values).asInstanceOf[Object]
+        i += 1
+      scala.Tuple.fromArray(arr)
     case RowPlan.OptionalRow(flagIndex, inner) =>
       values(flagIndex) match
         case true => Some(run(inner, values))

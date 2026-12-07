@@ -128,15 +128,15 @@ object Jdbc:
     if !conn.getAutoCommit then body
     else
       conn.setAutoCommit(false)
+      var committed = false
       try
         val result = body
         conn.commit()
+        committed = true
         result
-      catch
-        case e: Throwable =>
-          conn.rollback()
-          throw e
-      finally conn.setAutoCommit(true)
+      finally
+        if !committed then conn.rollback()
+        conn.setAutoCommit(true)
 
   def catalog(conn: Connection): Schema.Catalog =
     Schema.Catalog(

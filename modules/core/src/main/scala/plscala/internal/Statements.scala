@@ -18,16 +18,16 @@ private[plscala] trait Statements extends Translate:
   private def isTableType(t: TypeRepr): Boolean = normalize(t) <:< TypeRepr.of[Table[?]]
   private def isInsertType(t: TypeRepr): Boolean = normalize(t) <:< TypeRepr.of[Insert[?]]
 
-  private final case class InsertParts(meta: TableMeta, alias: String, row: Shape, ignore: Boolean)
+  private final case class InsertParts(meta: TableMeta, alias: String, row: Shape, ignore: Boolean, partial: Boolean)
 
   private def insertParts(t: Term, env: Env): InsertParts = stripTyped(t) match
     case Inlined(_, bindings, e) => insertParts(e, bindDefinitions(bindings, env))
     case CallOf(c) if c.name == "onConflictIgnore" => insertParts(c.recv.get, env).copy(ignore = true)
-    case CallOf(c) if c.name == "insert" && c.recv.exists(r => isTableType(r.tpe)) =>
-      val tableType = normalize(c.recv.get.tpe).baseType(TypeRepr.of[Table[?]].typeSymbol).typeArgs.head
-      val meta = tableMeta(tableType, t)
-      tq(c.recv.get, env) // validates that the receiver is a plain table
-      InsertParts(meta, fresh("t"), te(c.argss.head.head, env), ignore = false)
+    case CallOf(c) if (c.name == "insert" || c.name == "insertPartial") && c.recv.exists(r => isTableType(r.tpe)) =>
+      val meta = plainTable(c.recv.get, env)
+      val row = te(c.argss.head.head, env)
+      val partial = c.name == "insertPartial"
+      InsertParts(meta, fresh("t"), row, ignore = false, partial)
     case other => fail(s"Unsupported insert: ${show(other)}", other)
 
   private def renderInsert(p: InsertParts, at: Tree): SExpr =
@@ -35,7 +35,9 @@ private[plscala] trait Statements extends Translate:
     val fields = p.row match
       case Row(_, fs) => fs
       case other => fail(s"insert needs a ${p.meta.tpe.show} value, found ${shapeDesc(other)}", at)
-    val cols = p.meta.columns.zip(fields).filterNot(_._1.generated)
+    val cols =
+      if p.partial then namedColumns(p.meta, fields, "insertPartial", at)
+      else p.meta.columns.zip(fields).filterNot(_._1.generated)
     val names = cols.map(c => Text(SqlIdent.quote(c._1.name)))
     val values = cols.map((c, f) => castTo(scalar(f._2, at)._1, c.info.sqlType))
     sx(
@@ -46,6 +48,34 @@ private[plscala] trait Statements extends Translate:
       ")",
       if p.ignore then " ON CONFLICT DO NOTHING" else ""
     )
+
+  /** Matches the fields of a named tuple to the columns of `meta`, by field name. */
+  private def namedColumns(
+      meta: TableMeta,
+      fields: List[(String, Shape)],
+      op: String,
+      at: Tree
+  ): List[(ColMeta, (String, Shape))] =
+    if fields.isEmpty then fail(s"$op needs at least one field", at)
+    fields.map { (name, shape) =>
+      meta.columns.find(_.field == name) match
+        case None =>
+          fail(
+            s"$op: ${meta.qualified} has no field '$name' (fields: ${meta.columns.map(_.field).mkString(", ")}). Use a named tuple like (field = value)",
+            at
+          )
+        case Some(col) =>
+          shape match
+            case Scalar(_, info) if info.kind != col.info.kind =>
+              fail(
+                s"$op: field '$name' has type ${info.scalaType.show} but column ${col.name} is ${col.info.sqlType}",
+                at
+              )
+            case Scalar(_, info) if info.nullable && !col.info.nullable =>
+              fail(s"$op: field '$name' is optional but column ${col.name} is NOT NULL", at)
+            case _ => ()
+          col -> (name, shape)
+    }
 
   private def tableTarget(s: SelectQ, op: String, at: Tree): (TableMeta, String) = s.from match
     case List(From.Tbl(meta, alias)) if s.isSimple && !s.pendingGroup =>
@@ -69,7 +99,8 @@ private[plscala] trait Statements extends Translate:
       val shape = applyLambda(c.argss.head.head, List(tableShape(p.meta, p.alias)), env)
       val cols = flatten(shape, t).map(_._1)
       Some(Dml(sx(renderInsert(p, t), " RETURNING ", commaSep(cols)), Some(shape), p.ignore))
-    case CallOf(c) if (c.name == "insert" || c.name == "onConflictIgnore") && isInsertType(t.tpe) =>
+    case CallOf(c)
+        if (c.name == "insert" || c.name == "insertPartial" || c.name == "onConflictIgnore") && isInsertType(t.tpe) =>
       Some(Dml(renderInsert(insertParts(t, env), t), None, false))
     case CallOf(c) if c.name == "update" && c.recv.exists(r => isQueryType(r.tpe)) && isDslSymbol(c.sym) =>
       val s = tq(c.recv.get, env)
@@ -91,6 +122,18 @@ private[plscala] trait Statements extends Translate:
       writes = true
       val where = if s.where.isEmpty then Text("") else sx(" WHERE ", and(s.where))
       Some(Dml(sx(s"UPDATE ${meta.qualified} AS $alias SET ", commaSep(setClause), where), None, false))
+    case CallOf(c) if c.name == "set" && c.recv.exists(r => isQueryType(r.tpe)) && isDslSymbol(c.sym) =>
+      val s = tq(c.recv.get, env)
+      val (meta, alias) = tableTarget(s, "set", t)
+      val fields = applyLambda(c.argss.head.head, List(s.shape), env) match
+        case Row(_, fs) => fs
+        case other => fail(s"set must return a named tuple, like row => (field = value); found ${shapeDesc(other)}", t)
+      val sets = namedColumns(meta, fields, "set", t).map { (col, f) =>
+        sx(SqlIdent.quote(col.name), " = ", castTo(scalar(f._2, t)._1, col.info.sqlType))
+      }
+      writes = true
+      val where = if s.where.isEmpty then Text("") else sx(" WHERE ", and(s.where))
+      Some(Dml(sx(s"UPDATE ${meta.qualified} AS $alias SET ", commaSep(sets), where), None, false))
     case CallOf(c) if c.name == "delete" && c.recv.exists(r => isQueryType(r.tpe)) && isDslSymbol(c.sym) =>
       val s = tq(c.recv.get, env)
       val (meta, alias) = tableTarget(s, "delete", t)
@@ -100,7 +143,8 @@ private[plscala] trait Statements extends Translate:
     case _ => None
 
   private def dmlLike(t: Term): Boolean = stripTyped(t) match
-    case CallOf(c) => Set("returning", "insert", "onConflictIgnore", "update", "delete").contains(c.name) &&
+    case CallOf(c) =>
+      Set("returning", "insert", "insertPartial", "onConflictIgnore", "update", "set", "delete").contains(c.name) &&
       isDslSymbol(c.sym)
     case _ => false
 
