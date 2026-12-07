@@ -70,6 +70,7 @@ writing, type-checking and refactoring ordinary Scala. The idea is close to
 - [Database functions: `dbFunction { ... }`](#database-functions-dbfunction--)
 - [Schemas and migrations](#schemas-and-migrations)
 - [Running statements: skunk, doobie, Slick, JDBC](#running-statements)
+- [Platforms](#platforms)
 - [Types](#types)
 - [Supported Scala](#supported-scala)
 - [Semantics: where PostgreSQL differs from the JVM](#semantics-where-postgresql-differs-from-the-jvm)
@@ -79,7 +80,8 @@ writing, type-checking and refactoring ordinary Scala. The idea is close to
 
 ## Installation
 
-Requirements: Scala 3.9 or newer (the library is built with the 3.9 LTS), Java 17+, PostgreSQL 13+.
+Requirements: Scala 3.9 or newer (the library is built with the 3.9 LTS), PostgreSQL 13+, and
+Java 17+, Scala.js 1.23+ (Node.js) or Scala Native 0.5 (see [Platforms](#platforms)).
 
 ```scala
 // sbt
@@ -89,13 +91,16 @@ libraryDependencies += "com.github.lolgab" %% "plscala-slick"  % "<version>" // 
 libraryDependencies += "com.github.lolgab" %% "plscala-jdbc"   % "<version>"
 ```
 
-| Module           | Depends on                    | Gives you                                         |
-| ---------------- | ----------------------------- | ------------------------------------------------- |
-| `plscala-core`   | nothing                       | `db`, `dbFunction`, `tableDef`, `Schema`, `Sql`   |
-| `plscala-jdbc`   | core (PostgreSQL JDBC driver) | `sql.run(using connection)`                       |
-| `plscala-skunk`  | core, skunk 1.0               | `sql.run(session)`, `sql.stream(session)`         |
-| `plscala-doobie` | core, jdbc, doobie 1.0        | `sql.cio`, `sql.stream`, `sql.toFragment`         |
-| `plscala-slick`  | core, jdbc, Slick 3.6         | `sql.dbio`                                        |
+| Module           | Depends on                    | Gives you                                         | Platforms              |
+| ---------------- | ----------------------------- | ------------------------------------------------- | ---------------------- |
+| `plscala-core`   | nothing                       | `db`, `dbFunction`, `tableDef`, `Schema`, `Sql`   | JVM, Scala.js, Native  |
+| `plscala-skunk`  | core, skunk 1.0               | `sql.run(session)`, `sql.stream(session)`         | JVM, Scala.js, Native  |
+| `plscala-jdbc`   | core (PostgreSQL JDBC driver) | `sql.run(using connection)`, snapshot generator   | JVM                    |
+| `plscala-doobie` | core, jdbc, doobie 1.0        | `sql.cio`, `sql.stream`, `sql.toFragment`         | JVM                    |
+| `plscala-slick`  | core, jdbc, Slick 3.6         | `sql.dbio`                                        | JVM                    |
+
+With sbt 2, `%%` picks the artifact of the current platform; with sbt 1 use `%%%` for Scala.js and
+Scala Native.
 
 ## Tables
 
@@ -341,6 +346,21 @@ val accounts = richAccounts(BigDecimal(10)).run
 `Sql` values are plain data: `sql.sql` is the text with `$n` placeholders, `sql.fragment.params`
 the bound values, so they are easy to log and test.
 
+## Platforms
+
+`plscala-core` and `plscala-skunk` are published for the JVM, Scala.js and Scala Native. The
+macros run inside the compiler, so `db`, `dbFunction`, schemas and snapshots behave the same on
+every platform; the same test suite runs on all three against a real PostgreSQL.
+
+- **Scala.js**: Node.js only. Browsers can not open TCP connections to PostgreSQL. Link tests and
+  applications as CommonJS or ES modules (fs2 uses Node.js modules).
+- **Scala Native**: skunk links OpenSSL's `libcrypto` and `utf8proc` (password authentication and
+  SASLprep): install `libssl-dev libutf8proc-dev` (Debian/Ubuntu) or `openssl utf8proc` (Homebrew).
+  TLS connections also need `s2n-tls`.
+- **java.time** comes from [scala-java-time](https://github.com/cquiroz/scala-java-time) on Scala.js
+  and Scala Native, as for skunk.
+- The snapshot generator uses JDBC, so it runs on the JVM; the file it generates compiles everywhere.
+
 ## Types
 
 | Scala                                   | PostgreSQL     |
@@ -419,7 +439,7 @@ are the known, deliberate differences:
 
 ## Limitations
 
-- Scala 3.9+ on the JVM only.
+- Scala 3.9+. JDBC, doobie and Slick integrations are JVM-only; on Scala.js only Node.js.
 - No compile-time check against a live database: use `verify` at startup or in tests.
 - Migrations create tables and replace functions; they never alter columns. Use a migration tool
   for column changes (`migrationScript` helps).
@@ -446,10 +466,11 @@ argument and translate it with the Quotes reflection API:
 ## Development
 
 ```bash
-sbt test                                     # uses Testcontainers: needs Docker
-PLSCALA_PG_IMAGE=postgres:13-alpine sbt test # another PostgreSQL version
-PLSCALA_PG_URL=jdbc:postgresql://localhost/db PLSCALA_PG_USER=u PLSCALA_PG_PASSWORD=p sbt test
-sbt "++3.10.1; test"                         # newest Scala 3
+sbt jvm/test                                 # uses Testcontainers: needs Docker
+PLSCALA_PG_HOST=localhost PLSCALA_PG_PASSWORD=pw sbt "js/test; native/test"   # Scala.js and Native, against a running PostgreSQL
+PLSCALA_PG_IMAGE=postgres:13-alpine sbt jvm/test # another PostgreSQL version
+PLSCALA_PG_URL=jdbc:postgresql://localhost/db PLSCALA_PG_USER=u PLSCALA_PG_PASSWORD=p sbt jvm/test
+sbt "++3.10.1; jvm/test"                     # newest Scala 3
 sbt scalafmtAll
 ```
 

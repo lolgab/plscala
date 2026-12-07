@@ -20,7 +20,7 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - name: Test before publishing
-        run: sbt --server --batch -v testFull
+        run: sbt --server --batch -v jvm/testFull
       - name: Publish
         run: sbt --server --batch -v ci-release
         env:

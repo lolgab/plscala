@@ -54,7 +54,53 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - name: Test
-        run: sbt --server --batch -v "++${{ matrix.scala }}; testFull"
+        run: sbt --server --batch -v "++${{ matrix.scala }}; jvm/testFull"
+
+  platforms:
+    name: Test (${{ matrix.platform }}, Scala ${{ matrix.scala }}, PostgreSQL 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [js, native]
+        scala: [3.9.0, 3.10.1]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PLSCALA_PG_HOST: localhost
+      PLSCALA_PG_PORT: 5432
+      PLSCALA_PG_USER: postgres
+      PLSCALA_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - if: matrix.platform == 'js'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # skunk on Scala Native links OpenSSL (libcrypto) and utf8proc.
+      - if: matrix.platform == 'native'
+        run: sudo apt-get update && sudo apt-get install -y clang libssl-dev libutf8proc-dev
+      - name: Test
+        run: sbt --server --batch -v "++${{ matrix.scala }}; ${{ matrix.platform }}/testFull"
 
   checks:
     name: Formatting, binary compatibility, packaging
