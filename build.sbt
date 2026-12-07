@@ -12,13 +12,13 @@ val munitCatsEffectVersion = "2.2.1"
 val testcontainersVersion = "2.0.5"
 
 ThisBuild / organization := "com.github.lolgab"
-ThisBuild / homepage := Some(url("https://github.com/lolgab/plscala"))
+ThisBuild / homepage := Some(uri("https://github.com/lolgab/plscala"))
 ThisBuild / licenses := List(License.Apache2)
 ThisBuild / developers := List(
-  Developer("lolgab", "Lorenzo Gabriele", "", url("https://github.com/lolgab"))
+  Developer("lolgab", "Lorenzo Gabriele", "", uri("https://github.com/lolgab"))
 )
 ThisBuild / scmInfo := Some(
-  ScmInfo(url("https://github.com/lolgab/plscala"), "scm:git:git@github.com:lolgab/plscala.git")
+  ScmInfo(uri("https://github.com/lolgab/plscala"), "scm:git:git@github.com:lolgab/plscala.git")
 )
 ThisBuild / scalaVersion := scala3Lts
 ThisBuild / crossScalaVersions := Seq(scala3Lts, scala3Next)

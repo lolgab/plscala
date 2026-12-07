@@ -54,7 +54,7 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - name: Test
-        run: sbt -v "++${{ matrix.scala }}" testFull
+        run: sbt -v "++${{ matrix.scala }}; testFull"
 
   checks:
     name: Formatting, binary compatibility, packaging
@@ -71,7 +71,7 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - name: Check formatting
-        run: sbt -v scalafmtCheckAll scalafmtSbtCheck
+        run: sbt -v "scalafmtCheckAll; scalafmtSbtCheck"
       - name: Check binary compatibility
         run: sbt -v mimaReportBinaryIssues
       - name: Build artifacts and docs
