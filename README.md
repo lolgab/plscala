@@ -401,7 +401,7 @@ sbt "++3.10.1" test                          # newest Scala 3
 sbt scalafmtAll
 ```
 
-sbt 2 caches test results; use `testFull` to force a full run.
+sbt 2 caches test results; use `testFull` to force a full run. CI runs `sbt --server --batch`, a single foreground JVM, instead of the default thin client.
 
 ### Releasing
 

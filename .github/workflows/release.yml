@@ -20,9 +20,9 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - name: Test before publishing
-        run: sbt -v testFull
+        run: sbt --server --batch -v testFull
       - name: Publish
-        run: sbt -v ci-release
+        run: sbt --server --batch -v ci-release
         env:
           # Publish the Scala 3 LTS build only: one `_3` artifact per module.
           CI_RELEASE: publishSigned
