@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (JDK ${{ matrix.java }}, Scala ${{ matrix.scala }}, PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21, 25]
+        scala: [3.3.7]
+        postgres: [17]
+        include:
+          # Newest Scala 3 compiler: the macros must keep expanding correctly.
+          - java: 21
+            scala: 3.10.1
+            postgres: 17
+          # Oldest and newest supported PostgreSQL.
+          - java: 21
+            scala: 3.3.7
+            postgres: 13
+          - java: 21
+            scala: 3.3.7
+            postgres: 14
+          - java: 21
+            scala: 3.3.7
+            postgres: 15
+          - java: 21
+            scala: 3.3.7
+            postgres: 16
+          - java: 21
+            scala: 3.3.7
+            postgres: 18
+    env:
+      PLSCALA_PG_IMAGE: postgres:${{ matrix.postgres }}-alpine
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - name: Test
+        run: sbt -v "++${{ matrix.scala }}" testFull
+
+  checks:
+    name: Formatting, binary compatibility, packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - name: Check formatting
+        run: sbt -v scalafmtCheckAll scalafmtSbtCheck
+      - name: Check binary compatibility
+        run: sbt -v mimaReportBinaryIssues
+      - name: Build artifacts and docs
+        run: sbt -v publishLocal
